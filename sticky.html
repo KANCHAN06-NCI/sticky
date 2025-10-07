@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sticky Notes — Single File</title>
+  <style>
+    :root{
+      --bg:#f0f3f6;
+      --toolbar:#2b2f3a;
+      --note-w:220px;
+      --note-h:200px;
+      --shadow: 0 6px 18px rgba(0,0,0,0.12);
+    }
+    html,body{height:100%;}
+    body{
+      margin:0; font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+      background: linear-gradient(180deg,#eef2f6 0%, #f8fafc 100%);
+      color:#111;
+      overflow:hidden;
+    }
+    .app{
+      height:100vh; display:flex; flex-direction:column;
+    }
+    header{
+      display:flex; align-items:center; gap:12px; padding:12px 16px; background:var(--toolbar); color:white;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+    }
+    header h1{font-size:16px; margin:0; font-weight:600}
+    .controls{margin-left:auto; display:flex; gap:8px; align-items:center}
+    button, select, input[type=color]{
+      border:0; padding:8px 10px; border-radius:8px; cursor:pointer; font-weight:600;
+      background:white; color:var(--toolbar);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+    }
+    main{
+      flex:1; position:relative; padding:16px; overflow:auto;
+    }
+    .board{
+      width:100%; height:100%; position:relative;
+    }
+    .note{
+      width:var(--note-w); min-width:120px; min-height:80px; height:var(--note-h);
+      position:absolute; padding:12px 10px; box-sizing:border-box; border-radius:10px;
+      box-shadow:var(--shadow); cursor:grab; display:flex; flex-direction:column; gap:6px;
+      user-select:none;
+    }
+    .note.dragging{opacity:0.9; transform:scale(1.02); cursor:grabbing}
+    .note .title{
+      display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:700;
+    }
+    .note .title .title-text{flex:1; font-size:13px}
+    .note textarea{
+      flex:1; border:0; resize:none; background:transparent; outline:none; font-size:13px; font-family:inherit;
+    }
+    .note .actions{display:flex; gap:6px;}
+    .small{padding:6px 8px; font-size:13px}
+    .note .resize-handle{
+      position:absolute; right:6px; bottom:6px; width:12px; height:12px; cursor:nwse-resize; opacity:0.6;
+    }
+    .colors{display:flex; gap:6px; align-items:center}
+    .color-dot{width:18px;height:18px;border-radius:50%;box-shadow:0 2px 6px rgba(0,0,0,0.12);cursor:pointer;border:2px solid rgba(0,0,0,0.06)}
+    footer{font-size:12px; padding:8px 12px; color:#333; background:rgba(255,255,255,0.6);}
+    /* responsive */
+    @media (max-width:600px){
+      header h1{font-size:14px}
+      .note{width:180px;height:170px}
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Sticky Notes</h1>
+      <div class="controls">
+        <button id="newNote">+ New Note</button>
+        <label style="display:flex;gap:6px;align-items:center"><input id="autosave" type="checkbox" checked/>Auto-save</label>
+        <button id="clearAll" class="small">Clear All</button>
+      </div>
+    </header>
+
+    <main>
+      <div class="board" id="board" tabindex="0"></div>
+    </main>
+    <footer>Tip: Drag notes to move. Resize from the bottom-right corner. Notes persist in your browser (localStorage).</footer>
+  </div>
+
+  <script>
+    // Simple sticky notes — single-file app
+    // Features:
+    // - Create, move, resize, edit, delete
+    // - Change color (via keyboard shortcuts)
+    // - Persist to localStorage
+
+    const board = document.getElementById('board');
+    const newNoteBtn = document.getElementById('newNote');
+    const clearAllBtn = document.getElementById('clearAll');
+    const autosaveChk = document.getElementById('autosave');
+
+    let notes = {}; // id -> note data
+    let zIndexCounter = 1;
+
+    function uid(){ return 'n_' + Math.random().toString(36).slice(2,9); }
+
+    function save(){
+      if(!autosaveChk.checked) return;
+      const payload = {notes, zIndexCounter};
+      localStorage.setItem('sticky-notes-v1', JSON.stringify(payload));
+    }
+
+    function load(){
+      const raw = localStorage.getItem('sticky-notes-v1');
+      if(!raw) return;
+      try{
+        const parsed = JSON.parse(raw);
+        notes = parsed.notes || {};
+        zIndexCounter = parsed.zIndexCounter || 1;
+        Object.values(notes).forEach(data => renderNote(data));
+      }catch(e){console.warn('load failed',e)}
+    }
+
+    function clearAll(){
+      if(!confirm('Delete all notes? This cannot be undone.')) return;
+      notes = {};
+      zIndexCounter = 1;
+      localStorage.removeItem('sticky-notes-v1');
+      board.innerHTML = '';
+    }
+
+    function createNote(opts={}){
+      const id = opts.id || uid();
+      const now = Date.now();
+      const data = Object.assign({
+        id, title:'', text:'', x:40 + Math.random()*200, y:40 + Math.random()*120, w:parseInt(getComputedStyle(document.documentElement).getPropertyValue('--note-w')) || 220,
+        h:parseInt(getComputedStyle(document.documentElement).getPropertyValue('--note-h')) || 200, color:'#fff59d', z: ++zIndexCounter, updated:now
+      }, opts);
+      notes[id] = data;
+      renderNote(data);
+      save();
+      return data;
+    }
+
+    function renderNote(data){
+      if(document.getElementById(data.id)) return; // already rendered
+      const el = document.createElement('div');
+      el.className = 'note';
+      el.id = data.id;
+      el.style.left = data.x + 'px';
+      el.style.top = data.y + 'px';
+      el.style.width = data.w + 'px';
+      el.style.height = data.h + 'px';
+      el.style.background = data.color;
+      el.style.zIndex = data.z;
+
+      el.innerHTML = `
+        <div class="title">
+          <div class="title-text" contenteditable="true" data-field="title" aria-label="note title">${escapeHtml(data.title)}</div>
+          <div style="display:flex;gap:6px;align-items:center">
+            <div class="colors" aria-hidden="true">
+              <div class="color-dot" data-color="#fff59d" style="background:#fff59d"></div>
+              <div class="color-dot" data-color="#ffd6a5" style="background:#ffd6a5"></div>
+              <div class="color-dot" data-color="#c8e6c9" style="background:#c8e6c9"></div>
+              <div class="color-dot" data-color="#bbdefb" style="background:#bbdefb"></div>
+            </div>
+            <button class="small" data-action="delete">✕</button>
+          </div>
+        </div>
+        <textarea data-field="text" placeholder="Write something...">${escapeHtml(data.text)}</textarea>
+        <div class="resize-handle" aria-hidden="true">▤</div>
+      `;
+
+      // Wire events
+      const titleEl = el.querySelector('[data-field=title]');
+      const textEl = el.querySelector('[data-field=text]');
+      const delBtn = el.querySelector('[data-action=delete]');
+      const colorDots = el.querySelectorAll('.color-dot');
+      const resizeHandle = el.querySelector('.resize-handle');
+
+      // Focus management
+      titleEl.addEventListener('input', ()=>{ notes[data.id].title = titleEl.innerText; notes[data.id].updated = Date.now(); save(); });
+      textEl.addEventListener('input', ()=>{ notes[data.id].text = textEl.value; notes[data.id].updated = Date.now(); save(); });
+
+      delBtn.addEventListener('click', ()=>{ deleteNote(data.id); });
+
+      colorDots.forEach(dot=>{ dot.addEventListener('click', ()=>{ notes[data.id].color = dot.dataset.color; el.style.background = dot.dataset.color; save(); }); });
+
+      // Dragging
+      let offsetX=0, offsetY=0, dragging=false;
+      el.addEventListener('pointerdown', (e)=>{
+        // don't start drag when interacting with form fields or buttons
+        if(e.target.closest('button') || e.target.tagName==='TEXTAREA' || e.target.getAttribute('contenteditable')==='true' || e.target.classList.contains('color-dot') || e.target.classList.contains('resize-handle')) return;
+        dragging = true;
+        el.classList.add('dragging');
+        el.setPointerCapture(e.pointerId);
+        offsetX = e.clientX - el.offsetLeft;
+        offsetY = e.clientY - el.offsetTop;
+        // bring to front
+        el.style.zIndex = ++zIndexCounter;
+        notes[data.id].z = zIndexCounter;
+        save();
+      });
+
+      el.addEventListener('pointermove', (e)=>{
+        if(!dragging) return;
+        const boardRect = board.getBoundingClientRect();
+        let nx = e.clientX - offsetX;
+        let ny = e.clientY - offsetY;
+        // keep inside board
+        nx = Math.max(0, Math.min(board.clientWidth - el.offsetWidth, nx));
+        ny = Math.max(0, Math.min(board.clientHeight - el.offsetHeight, ny));
+        el.style.left = nx + 'px'; el.style.top = ny + 'px';
+      });
+
+      el.addEventListener('pointerup', (e)=>{
+        if(!dragging) return;
+        dragging = false;
+        el.classList.remove('dragging');
+        el.releasePointerCapture(e.pointerId);
+        notes[data.id].x = el.offsetLeft; notes[data.id].y = el.offsetTop; notes[data.id].updated = Date.now();
+        save();
+      });
+
+      // Resizing
+      let resizing=false, startW=0, startH=0, startX=0, startY=0;
+      resizeHandle.addEventListener('pointerdown', (e)=>{
+        e.stopPropagation();
+        resizing = true;
+        el.setPointerCapture(e.pointerId);
+        startW = el.offsetWidth; startH = el.offsetHeight; startX = e.clientX; startY = e.clientY;
+      });
+      resizeHandle.addEventListener('pointermove', (e)=>{
+        if(!resizing) return;
+        const dx = e.clientX - startX; const dy = e.clientY - startY;
+        const nw = Math.max(120, startW + dx); const nh = Math.max(80, startH + dy);
+        el.style.width = nw + 'px'; el.style.height = nh + 'px';
+      });
+      resizeHandle.addEventListener('pointerup', (e)=>{
+        if(!resizing) return;
+        resizing = false; el.releasePointerCapture(e.pointerId);
+        notes[data.id].w = el.offsetWidth; notes[data.id].h = el.offsetHeight; notes[data.id].updated = Date.now();
+        save();
+      });
+
+      // Double-click to focus text area
+      el.addEventListener('dblclick',(e)=>{ if(e.target.tagName!=='TEXTAREA') textEl.focus(); });
+
+      board.appendChild(el);
+
+      // make sure it stays visible if board scrolled
+      // focus styl
